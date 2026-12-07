@@ -5,6 +5,7 @@ import { COMMENT_DOCUMENT_TYPES, CommentDocumentType } from "../../../types/docu
 import { serializeEmbeddingForDatabase } from "../../../utils/database-embedding";
 import { cleanMarkdown, isTooShort, MIN_COMMENT_MARKDOWN_LENGTH } from "../../../utils/embedding-content";
 import { isCommandLikeContent } from "../../../utils/markdown-comments";
+import { shouldRedactPrivateRepoComments } from "../../../utils/privacy";
 
 export interface CommentType {
   id: string;
@@ -49,6 +50,7 @@ export class Comment extends SuperSupabase {
 
   async createComment(commentData: CommentData, options: CommentWriteOptions = {}) {
     const { isPrivate } = commentData;
+    const shouldRedact = shouldRedactPrivateRepoComments(isPrivate, this.context.config.redactPrivateRepoComments);
     const { deferEmbedding: shouldDeferEmbedding = false } = options;
     const docType = commentData.docType ?? "issue_comment";
     const cleanedMarkdown = cleanMarkdown(commentData.markdown);
@@ -77,13 +79,13 @@ export class Comment extends SuperSupabase {
     }
     //Create the embedding for this comment
     let embedding: number[] | null = null;
-    if (!shouldDeferEmbedding && embeddingSource && !isPrivate) {
+    if (!shouldDeferEmbedding && embeddingSource && !shouldRedact) {
       embedding = await this.context.adapters.voyage.embedding.createEmbedding(embeddingSource);
     }
     let finalMarkdown = shouldSkipEmbedding ? null : commentData.markdown;
     let finalPayload = commentData.payload;
 
-    if (isPrivate) {
+    if (shouldRedact) {
       finalMarkdown = null;
       finalPayload = null;
     }
@@ -110,6 +112,7 @@ export class Comment extends SuperSupabase {
 
   async updateComment(commentData: CommentData, options: CommentWriteOptions = {}) {
     const { isPrivate } = commentData;
+    const shouldRedact = shouldRedactPrivateRepoComments(isPrivate, this.context.config.redactPrivateRepoComments);
     const { deferEmbedding: shouldDeferEmbedding = false } = options;
     const docType = commentData.docType ?? "issue_comment";
     const cleanedMarkdown = cleanMarkdown(commentData.markdown);
@@ -119,13 +122,13 @@ export class Comment extends SuperSupabase {
     const embeddingSource = shouldSkipEmbedding ? null : cleanedMarkdown;
     //Create the embedding for this comment
     let embedding: number[] | null = null;
-    if (!shouldDeferEmbedding && embeddingSource && !isPrivate) {
+    if (!shouldDeferEmbedding && embeddingSource && !shouldRedact) {
       embedding = Array.from(await this.context.adapters.voyage.embedding.createEmbedding(embeddingSource));
     }
     let finalMarkdown = shouldSkipEmbedding ? null : commentData.markdown;
     let finalPayload = commentData.payload;
 
-    if (isPrivate) {
+    if (shouldRedact) {
       finalMarkdown = null;
       finalPayload = null;
     }
