@@ -20,6 +20,11 @@ export const pluginSettingsSchema = T.Object(
       T.Number({ default: 0, description: "If set to a value greater than 0, the bot will always recommend contributors, regardless of the similarity score." })
     ),
     demoFlag: T.Boolean({ default: false, description: "When true, disables storing issues and comments in the database." }),
+    redactPrivateRepoComments: T.Boolean({
+      default: false,
+      description:
+        "When true, content from private repositories is redacted before storage: markdown and payload are stored as null and no embedding is created. When false (default), content from private repositories is captured like public content.",
+    }),
   },
   { default: {} }
 );
