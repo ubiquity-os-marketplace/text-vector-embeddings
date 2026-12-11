@@ -259,6 +259,27 @@ describe("Plugin tests", () => {
       );
     });
 
+    const closeMutations: Array<{ issueId: string; duplicateIssueId: string }> = [];
+    const originalGraphql = context2.octokit.graphql;
+    context2.octokit.graphql = mock(async (query: string, vars?: Record<string, string>) => {
+      if (typeof query === "string" && query.includes("closeIssue")) {
+        closeMutations.push({
+          issueId: vars?.issueId ?? "",
+          duplicateIssueId: vars?.duplicateIssueId ?? "",
+        });
+        db.issue.update({
+          where: { number: { equals: 4 } },
+          data: { state: "closed", state_reason: "duplicate" },
+        });
+        return {
+          closeIssue: {
+            issue: { id: vars?.issueId, state: "CLOSED", stateReason: "DUPLICATE" },
+          },
+        };
+      }
+      return (originalGraphql as unknown as (q: string, v?: Record<string, string>) => Promise<unknown>)(query, vars);
+    }) as unknown as typeof octokit.graphql;
+
     context2.octokit.rest.issues.update = mock(
       async (params: { owner: string; repo: string; issue_number: number; body?: string; state?: string; state_reason?: string }) => {
         const updatedBody = `${matchThresholdIssue2.issue_body}\n\n>[!CAUTION]\n> This issue may be a duplicate of the following issues:\n> - [${STRINGS.SIMILAR_ISSUE}](${STRINGS.ISSUE_URL})\n`;
@@ -277,8 +298,11 @@ describe("Plugin tests", () => {
 
     await runPlugin(context2);
     const issue = db.issue.findFirst({ where: { number: { equals: 4 } } }) as unknown as Context["payload"]["issue"];
+    expect(closeMutations.length).toBe(1);
+    expect(closeMutations[0].issueId).toBe("match2");
+    expect(closeMutations[0].duplicateIssueId).toBeTruthy();
     expect(issue.state).toBe("closed");
-    expect(issue.state_reason).toBe("not_planned");
+    expect(issue.state_reason).toBe("duplicate");
     expect(issue.body).toContain(">[!CAUTION]");
     expect(issue.body).toContain("This issue may be a duplicate of the following issues:");
     expect(issue.body).toContain(`- [${STRINGS.SIMILAR_ISSUE}](${STRINGS.ISSUE_URL})`);
