@@ -35,6 +35,18 @@ function hasIssueNode(response: IssueNodeResponse): response is IssueGraphqlResp
   return response.node !== null;
 }
 
+// The same issue can have several embeddings, so collapse duplicate rows by issue_id, keeping the highest similarity.
+export function dedupeSimilarIssues(results: IssueSimilaritySearchResult[]): IssueSimilaritySearchResult[] {
+  const byIssueId = new Map<string, IssueSimilaritySearchResult>();
+  for (const result of results) {
+    const existing = byIssueId.get(result.issue_id);
+    if (!existing || result.similarity > existing.similarity) {
+      byIssueId.set(result.issue_id, result);
+    }
+  }
+  return Array.from(byIssueId.values());
+}
+
 export async function issueMatchingWithComment(context: Context<"issues.opened" | "issues.edited" | "issues.labeled">) {
   const { logger, octokit, payload } = context;
   const issue = payload.issue;
@@ -150,12 +162,12 @@ async function issueMatchingInternal(context: Context<IssueMatchingEvents>, opti
   const threshold =
     options.forceThresholdZero || (context.config.alwaysRecommend && context.config.alwaysRecommend > 0) ? 0 : context.config.jobMatchingThreshold;
 
-  const similarIssues = await supabase.issue.findSimilarIssuesToMatch({
+  const similarIssues = dedupeSimilarIssues((await supabase.issue.findSimilarIssuesToMatch({
     markdown: issueContent,
     threshold: threshold,
     currentId: issue.node_id,
     topK: options.topK,
-  });
+  })) ?? []);
 
   if (similarIssues && similarIssues.length > 0) {
     similarIssues.sort((a: IssueSimilaritySearchResult, b: IssueSimilaritySearchResult) => b.similarity - a.similarity); // Sort by similarity
@@ -214,19 +226,18 @@ async function issueMatchingInternal(context: Context<IssueMatchingEvents>, opti
       const isEligible = options.includeNonCompleted ? hasAssignees : isCompletedWithAssignees;
 
       if (isEligible) {
-        const assignees = issue.node.assignees.nodes;
+        const assignees = Array.from(new Map(issue.node.assignees.nodes.map((node) => [node.login, node])).values());
         assignees.forEach((assignee: { login: string; url: string }) => {
           if (options.allowedLogins && !options.allowedLogins.has(assignee.login)) {
             return;
           }
           const similarityPercentage = Math.round(issue.similarity * 100);
           const issueLink = issue.node.url.replace(/https?:\/\/github.com/, "https://www.github.com");
+          const matchLine = `> \`${similarityPercentage}% Match\` [${issue.node.repository.owner.login}/${issue.node.repository.name}#${issue.node.url.split("/").pop()}](${issueLink})`;
           if (matchResultArray.has(assignee.login)) {
-            matchResultArray
-              .get(assignee.login)
-              ?.push(
-                `> \`${similarityPercentage}% Match\` [${issue.node.repository.owner.login}/${issue.node.repository.name}#${issue.node.url.split("/").pop()}](${issueLink})`
-              );
+            if (!matchResultArray.get(assignee.login)?.includes(matchLine)) {
+              matchResultArray.get(assignee.login)?.push(matchLine);
+            }
           } else {
             matchResultArray.set(assignee.login, [
               `> \`${similarityPercentage}% Match\` [${issue.node.repository.owner.login}/${issue.node.repository.name}#${issue.node.url.split("/").pop()}](${issueLink})`,
