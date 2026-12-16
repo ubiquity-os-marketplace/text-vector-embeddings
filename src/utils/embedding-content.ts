@@ -13,3 +13,12 @@ export function cleanMarkdown(markdown: string | null): string {
 export function isTooShort(content: string, minLength: number): boolean {
   return content.length < minLength;
 }
+
+/**
+ * Whether private-repository content must be redacted before storage
+ * (issue #23). The `redactPrivateRepoComments` switch defaults to
+ * redacting; an unset value therefore also redacts.
+ */
+export function shouldRedactPrivate(isPrivate: boolean, redactPrivateRepoComments: boolean | undefined): boolean {
+  return isPrivate && redactPrivateRepoComments !== false;
+}
