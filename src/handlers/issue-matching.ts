@@ -29,16 +29,32 @@ type IssueNodeResponse = IssueGraphqlResponse | { node: null };
 type IssueCommentSummary = {
   id: number;
   body?: string | null;
+  user?: { login: string } | null;
+  created_at?: string;
 };
+
+export const MATCHMAKING_COMMENT_MARKER = ">[!NOTE]\n>The following contributors may be suitable for this task:";
 
 function hasIssueNode(response: IssueNodeResponse): response is IssueGraphqlResponse {
   return response.node !== null;
 }
 
+/**
+ * IDs of duplicate matchmaking comments to remove (issue #94): when
+ * several invocations race, each may create its own comment before
+ * seeing the others. Keeps the earliest comment by the bot itself
+ * and returns the later duplicates for deletion.
+ */
+export function findDuplicateMatchmakingComments(comments: IssueCommentSummary[], botLogin: string): number[] {
+  const own = comments
+    .filter((comment) => comment.user?.login === botLogin && comment.body?.includes(MATCHMAKING_COMMENT_MARKER))
+    .sort((a, b) => (a.created_at ?? "").localeCompare(b.created_at ?? ""));
+  return own.slice(1).map((comment) => comment.id);
+}
+
 export async function issueMatchingWithComment(context: Context<"issues.opened" | "issues.edited" | "issues.labeled">) {
   const { logger, octokit, payload } = context;
   const issue = payload.issue;
-  const commentStart = ">The following contributors may be suitable for this task:";
 
   const result = await issueMatching(context);
 
@@ -56,7 +72,7 @@ export async function issueMatchingWithComment(context: Context<"issues.opened" 
   })) as IssueCommentSummary[];
 
   //Check if the comment already exists
-  const existingComment = listIssues.find((comment) => comment.body && comment.body.includes(">[!NOTE]" + "\n" + commentStart));
+  const existingComment = listIssues.find((comment) => comment.body && comment.body.includes(MATCHMAKING_COMMENT_MARKER));
 
   if (matchResultArray.size === 0) {
     if (existingComment) {
@@ -87,12 +103,28 @@ export async function issueMatchingWithComment(context: Context<"issues.opened" 
       body: comment,
     });
   } else {
-    await context.octokit.rest.issues.createComment({
+    const created = await context.octokit.rest.issues.createComment({
       owner: payload.repository.owner.login,
       repo: payload.repository.name,
       issue_number: payload.issue.number,
       body: comment,
     });
+    const botLogin = created?.data?.user?.login;
+    if (botLogin) {
+      const allComments = (await octokit.paginate(octokit.rest.issues.listComments, {
+        owner: payload.repository.owner.login,
+        repo: payload.repository.name,
+        issue_number: payload.issue.number,
+      })) as IssueCommentSummary[];
+      for (const commentId of findDuplicateMatchmakingComments(allComments, botLogin)) {
+        logger.info("Deleting duplicate matchmaking comment created by a concurrent invocation", { commentId });
+        await octokit.rest.issues.deleteComment({
+          owner: payload.repository.owner.login,
+          repo: payload.repository.name,
+          comment_id: commentId,
+        });
+      }
+    }
   }
 }
 
