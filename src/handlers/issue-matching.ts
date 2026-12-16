@@ -35,6 +35,26 @@ function hasIssueNode(response: IssueNodeResponse): response is IssueGraphqlResp
   return response.node !== null;
 }
 
+/**
+ * Scope adjustment for match relevance (issue #55): a similar task in
+ * the same repository counts in full, the same owner costs 25% and a
+ * global match costs 50%, so identical tasks posted in different
+ * scopes rank same-repo > same-org > global.
+ */
+export function adjustedSimilarity(
+  similarity: number,
+  matchedOwner: string,
+  matchedRepository: string,
+  currentOwner: string,
+  currentRepository: string
+): number {
+  const isSameOwner = matchedOwner.toLowerCase() === currentOwner.toLowerCase();
+  if (isSameOwner && matchedRepository.toLowerCase() === currentRepository.toLowerCase()) {
+    return similarity;
+  }
+  return isSameOwner ? similarity * 0.75 : similarity * 0.5;
+}
+
 export async function issueMatchingWithComment(context: Context<"issues.opened" | "issues.edited" | "issues.labeled">) {
   const { logger, octokit, payload } = context;
   const issue = payload.issue;
@@ -194,7 +214,13 @@ async function issueMatchingInternal(context: Context<IssueMatchingEvents>, opti
           context.logger.warn("Skipping non-issue node in recommendations.", { issueNodeId: issue.issue_id });
           return null;
         }
-        issueObject.similarity = issue.similarity;
+        issueObject.similarity = adjustedSimilarity(
+          issue.similarity,
+          issueObject.node.repository.owner.login,
+          issueObject.node.repository.name,
+          payload.repository.owner.login,
+          payload.repository.name
+        );
         return issueObject;
       } catch (error) {
         context.logger.error(`Failed to fetch issue ${issue.issue_id}: ${error}`, { issue });
