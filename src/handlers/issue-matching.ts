@@ -31,14 +31,83 @@ type IssueCommentSummary = {
   body?: string | null;
 };
 
+const COMMENT_START = ">The following contributors may be suitable for this task:";
+/**
+ * Marker used to recognize the recommendation comments posted by this plugin,
+ * including the ones posted by previous versions.
+ */
+const RECOMMENDATION_COMMENT_MARKER = ">[!NOTE]" + "\n" + COMMENT_START;
+
+type IssueMatchingContext = Context<"issues.opened" | "issues.edited" | "issues.labeled">;
+
 function hasIssueNode(response: IssueNodeResponse): response is IssueGraphqlResponse {
   return response.node !== null;
 }
 
-export async function issueMatchingWithComment(context: Context<"issues.opened" | "issues.edited" | "issues.labeled">) {
+function isRecommendationComment(comment: IssueCommentSummary): boolean {
+  return typeof comment.body === "string" && comment.body.includes(RECOMMENDATION_COMMENT_MARKER);
+}
+
+/**
+ * Lists every recommendation comment already posted on the issue, oldest first.
+ * Ordering by id makes concurrent runs converge on the same canonical comment.
+ */
+async function listRecommendationComments(context: IssueMatchingContext): Promise<IssueCommentSummary[]> {
+  const { octokit, payload } = context;
+  const comments = (await octokit.paginate(octokit.rest.issues.listComments, {
+    owner: payload.repository.owner.login,
+    repo: payload.repository.name,
+    issue_number: payload.issue.number,
+  })) as IssueCommentSummary[];
+
+  return comments.filter(isRecommendationComment).sort((a, b) => a.id - b.id);
+}
+
+async function deleteRecommendationComments(context: IssueMatchingContext, comments: IssueCommentSummary[]): Promise<void> {
+  const { octokit, payload, logger } = context;
+
+  for (const comment of comments) {
+    try {
+      await octokit.rest.issues.deleteComment({
+        owner: payload.repository.owner.login,
+        repo: payload.repository.name,
+        comment_id: comment.id,
+      });
+    } catch (error) {
+      // A concurrent run may have deleted the very same comment already.
+      const errorInfo = error instanceof Error ? error : { stack: String(error) };
+      logger.warn(`Failed to delete duplicate recommendation comment ${comment.id}`, { error: errorInfo });
+    }
+  }
+}
+
+/**
+ * Keeps a single recommendation comment: the oldest one is updated with the latest
+ * recommendations and every other one is removed.
+ */
+async function reconcileRecommendationComments(context: IssueMatchingContext, comments: IssueCommentSummary[], body: string): Promise<void> {
+  const { octokit, payload, logger } = context;
+  const [canonical, ...duplicates] = comments;
+
+  if (!canonical) {
+    return;
+  }
+
+  await octokit.rest.issues.updateComment({
+    owner: payload.repository.owner.login,
+    repo: payload.repository.name,
+    comment_id: canonical.id,
+    body,
+  });
+
+  if (duplicates.length > 0) {
+    logger.info(`Removing ${duplicates.length} duplicate recommendation comment(s)`, { duplicates: duplicates.map((comment) => comment.id) });
+    await deleteRecommendationComments(context, duplicates);
+  }
+}
+
+export async function issueMatchingWithComment(context: IssueMatchingContext) {
   const { logger, octokit, payload } = context;
-  const issue = payload.issue;
-  const commentStart = ">The following contributors may be suitable for this task:";
 
   const result = await issueMatching(context);
 
@@ -49,24 +118,11 @@ export async function issueMatchingWithComment(context: Context<"issues.opened" 
   const { matchResultArray, sortedContributors } = result;
 
   // Fetch if any previous comment exists
-  const listIssues = (await octokit.paginate(octokit.rest.issues.listComments, {
-    owner: payload.repository.owner.login,
-    repo: payload.repository.name,
-    issue_number: issue.number,
-  })) as IssueCommentSummary[];
-
-  //Check if the comment already exists
-  const existingComment = listIssues.find((comment) => comment.body && comment.body.includes(">[!NOTE]" + "\n" + commentStart));
+  const existingComments = await listRecommendationComments(context);
 
   if (matchResultArray.size === 0) {
-    if (existingComment) {
-      // If the comment already exists, delete it
-      await octokit.rest.issues.deleteComment({
-        owner: payload.repository.owner.login,
-        repo: payload.repository.name,
-        comment_id: existingComment.id,
-      });
-    }
+    // If the comment(s) already exist, delete them
+    await deleteRecommendationComments(context, existingComments);
     logger.debug("No suitable contributors found");
     return;
   }
@@ -79,20 +135,23 @@ export async function issueMatchingWithComment(context: Context<"issues.opened" 
 
   logger.debug("Comment to be added", { comment });
 
-  if (existingComment) {
-    await context.octokit.rest.issues.updateComment({
-      owner: payload.repository.owner.login,
-      repo: payload.repository.name,
-      comment_id: existingComment.id,
-      body: comment,
-    });
-  } else {
-    await context.octokit.rest.issues.createComment({
-      owner: payload.repository.owner.login,
-      repo: payload.repository.name,
-      issue_number: payload.issue.number,
-      body: comment,
-    });
+  if (existingComments.length > 0) {
+    await reconcileRecommendationComments(context, existingComments, comment);
+    return;
+  }
+
+  await octokit.rest.issues.createComment({
+    owner: payload.repository.owner.login,
+    repo: payload.repository.name,
+    issue_number: payload.issue.number,
+    body: comment,
+  });
+
+  // Creating an issue with labels fires `issues.opened` and one `issues.labeled` event per label.
+  // Those runs are concurrent, so another run may have posted the same comment in the meantime.
+  const commentsAfterCreate = await listRecommendationComments(context);
+  if (commentsAfterCreate.length > 1) {
+    await reconcileRecommendationComments(context, commentsAfterCreate, comment);
   }
 }
 
@@ -126,6 +185,32 @@ type IssueMatchingInternalOptions = {
   includeNonCompleted?: boolean;
 };
 
+/**
+ * The similarity search may return the same issue more than once, which would make the same
+ * contributor show up multiple times with identical matches. Keeps the highest scoring row per issue.
+ */
+function dedupeSimilarIssues(similarIssues: IssueSimilaritySearchResult[]): IssueSimilaritySearchResult[] {
+  const indexByIssueId = new Map<string, number>();
+  const uniqueIssues: IssueSimilaritySearchResult[] = [];
+
+  for (const similarIssue of similarIssues) {
+    const issueId = similarIssue.issue_id;
+    if (!issueId) {
+      uniqueIssues.push(similarIssue);
+      continue;
+    }
+    const existingIndex = indexByIssueId.get(issueId);
+    if (existingIndex === undefined) {
+      indexByIssueId.set(issueId, uniqueIssues.length);
+      uniqueIssues.push(similarIssue);
+    } else if (similarIssue.similarity > uniqueIssues[existingIndex].similarity) {
+      uniqueIssues[existingIndex] = similarIssue;
+    }
+  }
+
+  return uniqueIssues;
+}
+
 async function issueMatchingInternal(context: Context<IssueMatchingEvents>, options: IssueMatchingInternalOptions) {
   const {
     logger,
@@ -150,12 +235,13 @@ async function issueMatchingInternal(context: Context<IssueMatchingEvents>, opti
   const threshold =
     options.forceThresholdZero || (context.config.alwaysRecommend && context.config.alwaysRecommend > 0) ? 0 : context.config.jobMatchingThreshold;
 
-  const similarIssues = await supabase.issue.findSimilarIssuesToMatch({
+  const similarIssuesResult = await supabase.issue.findSimilarIssuesToMatch({
     markdown: issueContent,
     threshold: threshold,
     currentId: issue.node_id,
     topK: options.topK,
   });
+  const similarIssues = similarIssuesResult ? dedupeSimilarIssues(similarIssuesResult) : similarIssuesResult;
 
   if (similarIssues && similarIssues.length > 0) {
     similarIssues.sort((a: IssueSimilaritySearchResult, b: IssueSimilaritySearchResult) => b.similarity - a.similarity); // Sort by similarity
@@ -221,16 +307,13 @@ async function issueMatchingInternal(context: Context<IssueMatchingEvents>, opti
           }
           const similarityPercentage = Math.round(issue.similarity * 100);
           const issueLink = issue.node.url.replace(/https?:\/\/github.com/, "https://www.github.com");
-          if (matchResultArray.has(assignee.login)) {
-            matchResultArray
-              .get(assignee.login)
-              ?.push(
-                `> \`${similarityPercentage}% Match\` [${issue.node.repository.owner.login}/${issue.node.repository.name}#${issue.node.url.split("/").pop()}](${issueLink})`
-              );
-          } else {
-            matchResultArray.set(assignee.login, [
-              `> \`${similarityPercentage}% Match\` [${issue.node.repository.owner.login}/${issue.node.repository.name}#${issue.node.url.split("/").pop()}](${issueLink})`,
-            ]);
+          const match = `> \`${similarityPercentage}% Match\` [${issue.node.repository.owner.login}/${issue.node.repository.name}#${issue.node.url.split("/").pop()}](${issueLink})`;
+          const existingMatches = matchResultArray.get(assignee.login);
+          if (!existingMatches) {
+            matchResultArray.set(assignee.login, [match]);
+          } else if (!existingMatches.includes(match)) {
+            // Never repeat an identical match, e.g. when an assignee is listed twice on an issue
+            existingMatches.push(match);
           }
         });
       }
