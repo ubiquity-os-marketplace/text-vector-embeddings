@@ -31,14 +31,93 @@ type IssueCommentSummary = {
   body?: string | null;
 };
 
+const MATCHMAKING_COMMENT_MARKER = "The following contributors may be suitable for this task:";
+
 function hasIssueNode(response: IssueNodeResponse): response is IssueGraphqlResponse {
   return response.node !== null;
 }
 
+function isMatchmakingComment(comment: IssueCommentSummary): boolean {
+  if (!comment.body) {
+    return false;
+  }
+  const normalizedBody = comment.body.replace(/\r\n/g, "\n");
+  return normalizedBody.includes("[!NOTE]") && normalizedBody.includes(MATCHMAKING_COMMENT_MARKER);
+}
+
+function normalizeError(error: unknown): Error {
+  return error instanceof Error ? error : new Error(String(error));
+}
+
+function sortCommentsById(comments: IssueCommentSummary[]): IssueCommentSummary[] {
+  return comments.slice().sort((left, right) => Number(left.id) - Number(right.id));
+}
+
+async function getMatchmakingComments(context: Context<"issues.opened" | "issues.edited" | "issues.labeled">): Promise<IssueCommentSummary[]> {
+  const { octokit, payload } = context;
+  const listIssues = (await octokit.paginate(octokit.rest.issues.listComments, {
+    owner: payload.repository.owner.login,
+    repo: payload.repository.name,
+    issue_number: payload.issue.number,
+  })) as IssueCommentSummary[];
+
+  return sortCommentsById(listIssues.filter(isMatchmakingComment));
+}
+
+async function deleteCommentIfExists(context: Context<"issues.opened" | "issues.edited" | "issues.labeled">, commentId: number) {
+  try {
+    await context.octokit.rest.issues.deleteComment({
+      owner: context.payload.repository.owner.login,
+      repo: context.payload.repository.name,
+      comment_id: commentId,
+    });
+  } catch (error) {
+    const status = (error as { status?: number })?.status;
+    if (status === 404) {
+      context.logger.debug("Matchmaking comment already deleted", { commentId });
+      return true;
+    }
+    context.logger.warn("Failed to delete duplicate matchmaking comment", { commentId, error: normalizeError(error) });
+    return false;
+  }
+  return true;
+}
+
+async function updateMatchmakingComment(context: Context<"issues.opened" | "issues.edited" | "issues.labeled">, commentId: number, body: string) {
+  await context.octokit.rest.issues.updateComment({
+    owner: context.payload.repository.owner.login,
+    repo: context.payload.repository.name,
+    comment_id: commentId,
+    body,
+  });
+}
+
+async function reconcileMatchmakingComments(context: Context<"issues.opened" | "issues.edited" | "issues.labeled">, body: string, createdCommentId?: number) {
+  let comments: IssueCommentSummary[];
+  try {
+    comments = sortCommentsById(await getMatchmakingComments(context));
+  } catch (error) {
+    context.logger.warn("Failed to list matchmaking comments after creation", { error: normalizeError(error) });
+    return;
+  }
+  if (createdCommentId !== undefined && !comments.some((comment) => String(comment.id) === String(createdCommentId))) {
+    comments.push({ id: createdCommentId, body });
+  }
+
+  if (comments.length === 0) {
+    return;
+  }
+
+  const [primaryComment, ...duplicateComments] = comments;
+  if (createdCommentId === undefined || String(primaryComment.id) !== String(createdCommentId) || primaryComment.body !== body) {
+    await updateMatchmakingComment(context, primaryComment.id, body);
+  }
+
+  await Promise.all(duplicateComments.map((comment) => deleteCommentIfExists(context, comment.id)));
+}
+
 export async function issueMatchingWithComment(context: Context<"issues.opened" | "issues.edited" | "issues.labeled">) {
   const { logger, octokit, payload } = context;
-  const issue = payload.issue;
-  const commentStart = ">The following contributors may be suitable for this task:";
 
   const result = await issueMatching(context);
 
@@ -48,24 +127,14 @@ export async function issueMatchingWithComment(context: Context<"issues.opened" 
 
   const { matchResultArray, sortedContributors } = result;
 
-  // Fetch if any previous comment exists
-  const listIssues = (await octokit.paginate(octokit.rest.issues.listComments, {
-    owner: payload.repository.owner.login,
-    repo: payload.repository.name,
-    issue_number: issue.number,
-  })) as IssueCommentSummary[];
-
-  //Check if the comment already exists
-  const existingComment = listIssues.find((comment) => comment.body && comment.body.includes(">[!NOTE]" + "\n" + commentStart));
+  // Fetch all previous matchmaking comments, sorted oldest first.
+  const existingComments = await getMatchmakingComments(context);
+  const [existingComment, ...duplicateComments] = existingComments;
 
   if (matchResultArray.size === 0) {
-    if (existingComment) {
-      // If the comment already exists, delete it
-      await octokit.rest.issues.deleteComment({
-        owner: payload.repository.owner.login,
-        repo: payload.repository.name,
-        comment_id: existingComment.id,
-      });
+    if (existingComments.length > 0) {
+      // Remove every matchmaking comment when no contributors are found.
+      await Promise.all(existingComments.map((comment) => deleteCommentIfExists(context, comment.id)));
     }
     logger.debug("No suitable contributors found");
     return;
@@ -80,20 +149,22 @@ export async function issueMatchingWithComment(context: Context<"issues.opened" 
   logger.debug("Comment to be added", { comment });
 
   if (existingComment) {
-    await context.octokit.rest.issues.updateComment({
-      owner: payload.repository.owner.login,
-      repo: payload.repository.name,
-      comment_id: existingComment.id,
-      body: comment,
-    });
-  } else {
-    await context.octokit.rest.issues.createComment({
-      owner: payload.repository.owner.login,
-      repo: payload.repository.name,
-      issue_number: payload.issue.number,
-      body: comment,
-    });
+    await updateMatchmakingComment(context, existingComment.id, comment);
+    await Promise.all(duplicateComments.map((duplicate) => deleteCommentIfExists(context, duplicate.id)));
+    return;
   }
+
+  const createdComment = await octokit.rest.issues.createComment({
+    owner: payload.repository.owner.login,
+    repo: payload.repository.name,
+    issue_number: payload.issue.number,
+    body: comment,
+  });
+  const createdCommentId = createdComment?.data?.id;
+
+  // Concurrent invocations can both miss the initial lookup and create a comment.
+  // Re-list after creation and collapse all matchmaking comments into the oldest one.
+  await reconcileMatchmakingComments(context, comment, createdCommentId);
 }
 
 type IssueMatchingEvents = "issues.opened" | "issues.edited" | "issues.labeled" | "issue_comment.created";
