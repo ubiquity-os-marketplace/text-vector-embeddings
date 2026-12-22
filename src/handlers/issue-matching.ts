@@ -1,5 +1,18 @@
 import { IssueSimilaritySearchResult } from "../adapters/supabase/helpers/issues";
 import { Context } from "../types/index";
+import ms from "ms";
+
+const GRAPHQL_TIMEOUT_MS = ms("30s");
+
+async function withTimeout<T>(promise: Promise<T>, timeoutMs: number): Promise<T> {
+  let timer: NodeJS.Timeout | null = null;
+  const timeoutPromise = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error(`GraphQL request timed out after ${timeoutMs}ms`)), timeoutMs);
+  });
+  return Promise.race([promise, timeoutPromise]).finally(() => {
+    if (timer) clearTimeout(timer);
+  });
+}
 
 export interface IssueGraphqlResponse {
   node: {
@@ -161,34 +174,37 @@ async function issueMatchingInternal(context: Context<IssueMatchingEvents>, opti
     similarIssues.sort((a: IssueSimilaritySearchResult, b: IssueSimilaritySearchResult) => b.similarity - a.similarity); // Sort by similarity
     const fetchPromises = similarIssues.map(async (issue: IssueSimilaritySearchResult) => {
       try {
-        const issueObject: IssueNodeResponse = await context.octokit.graphql(
-          /* GraphQL */
-          `
-            query ($issueNodeId: ID!) {
-              node(id: $issueNodeId) {
-                ... on Issue {
-                  title
-                  url
-                  state
-                  repository {
-                    name
-                    owner {
-                      login
+        const issueObject: IssueNodeResponse = await withTimeout(
+          context.octokit.graphql(
+            /* GraphQL */
+            `
+              query ($issueNodeId: ID!) {
+                node(id: $issueNodeId) {
+                  ... on Issue {
+                    title
+                    url
+                    state
+                    repository {
+                      name
+                      owner {
+                        login
+                      }
                     }
-                  }
-                  stateReason
-                  closed
-                  assignees(first: 10) {
-                    nodes {
-                      login
-                      url
+                    stateReason
+                    closed
+                    assignees(first: 10) {
+                      nodes {
+                        login
+                        url
+                      }
                     }
                   }
                 }
               }
-            }
-          `,
-          { issueNodeId: issue.issue_id }
+            `,
+            { issueNodeId: issue.issue_id }
+          ),
+          GRAPHQL_TIMEOUT_MS
         );
         if (!hasIssueNode(issueObject)) {
           context.logger.warn("Skipping non-issue node in recommendations.", { issueNodeId: issue.issue_id });

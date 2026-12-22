@@ -1,6 +1,13 @@
 import * as v from "valibot";
 
-export const urlSchema = v.pipe(v.string(), v.url(), v.regex(/https:\/\/github\.com\/[^/]+\/[^/]+\/(issues|pull)\/\d+$/));
+export const urlSchema = v.pipe(
+  v.string("Issue URL must be a string"),
+  v.url("Issue URL must be a valid URL"),
+  v.regex(
+    /https:\/\/(www\.)?github\.com\/[^/]+\/[^/]+\/(issues|pull)\/\d+/,
+    "Issue URL must be a GitHub issue or pull request URL (e.g., https://github.com/owner/repo/issues/123)"
+  )
+);
 
 export const querySchema = v.object({
   issueUrls: v.union([v.array(urlSchema), urlSchema]),
