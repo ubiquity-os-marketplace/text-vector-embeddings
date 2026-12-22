@@ -141,6 +141,11 @@ async function handleSimilarIssuesAndComments(
   commentList: CommentGraphqlResponse[]
 ) {
   if (!issueList.length && !commentList.length) {
+    await context.commentHandler.postComment(
+      context,
+      context.logger.info(`>[!NOTE]\n> Annotate ran successfully but found no matches above the ${context.config.annotateThreshold} similarity threshold.`),
+      { raw: true }
+    );
     return;
   }
   // Find existing footnotes in the body

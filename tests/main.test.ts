@@ -618,6 +618,9 @@ describe("Plugin tests", () => {
       return { data: annotateComment };
     }) as unknown as typeof octokit.rest.issues.getComment;
 
+    const postComment = mock(async () => null);
+    context2.commentHandler = { postComment } as unknown as Context["commentHandler"];
+
     context2.octokit.rest.issues.updateComment = mock(async (params: { owner: string; repo: string; comment_id: number; body: string }) => {
       // Find the most similar sentence (first sentence in this case)
       const updatedBody =
@@ -638,6 +641,7 @@ describe("Plugin tests", () => {
 
     const updatedComment = db.issueComments.findFirst({ where: { id: { equals: 1 } } }) as unknown as Context<"issue_comment.created">["payload"]["comment"];
     expect(updatedComment.body).not.toContain(`[^01^]: 88% similar to issue: [${STRINGS.SIMILAR_ISSUE}](${STRINGS.ISSUE_URL})`);
+    expect(postComment).toHaveBeenCalledTimes(1);
   });
 
   function createContext(
