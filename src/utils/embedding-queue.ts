@@ -1,4 +1,5 @@
 import { Env } from "../types/env";
+import ms from "ms";
 
 export type EmbeddingQueueSettings = {
   enabled: boolean;
@@ -10,7 +11,7 @@ export type EmbeddingQueueSettings = {
 
 const isQueueEnabledByDefault = true;
 const DEFAULT_BATCH_SIZE = 50;
-const DEFAULT_DELAY_MS = 1000;
+const DEFAULT_DELAY_MS = ms("1s");
 const DEFAULT_MAX_RETRIES = 3;
 const DEFAULT_CONCURRENCY = 1;
 

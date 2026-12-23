@@ -186,8 +186,7 @@ async function handleSimilarIssuesComment(
   );
 
   if (relevantIssues.length === 0) {
-    context.logger.info("No relevant issues found with the same repository and organization");
-    return;
+    throw context.logger.info("No relevant issues found with the same repository and organization");
   }
 
   if (!issueBody) {
@@ -204,7 +203,7 @@ async function handleSimilarIssuesComment(
   relevantIssues.sort((a, b) => parseFloat(a.similarity) - parseFloat(b.similarity));
   relevantIssues.forEach((issue, index) => {
     const footnoteIndex = highestFootnoteIndex + index + 1; // Continue numbering from the highest existing footnote number
-    const footnoteRef = `[^0${footnoteIndex}^]`;
+    const footnoteRef = `[^dedup-${footnoteIndex}^]`;
     const modifiedUrl = issue.node.url.replace("https://github.com", "https://www.github.com");
     const { sentence } = issue.mostSimilarSentence;
     // Insert footnote reference in the body
@@ -240,8 +239,7 @@ async function handleSimilarIssuesComment(
   // Update the issue with the modified body
   const outputBody = latestComment ? appendPluginUpdateComment(updatedBody, latestComment) : updatedBody;
   if (normalizeWhitespace(currentBody) === normalizeWhitespace(outputBody)) {
-    context.logger.info("Issue body unchanged after dedupe warning update", { issueNumber });
-    return;
+    throw context.logger.info("Issue body unchanged after dedupe warning update", { issueNumber });
   }
   await context.octokit.rest.issues.update({
     owner: payload.repository.owner.login,
@@ -401,7 +399,7 @@ export async function cleanContent(context: Context, content: string): Promise<s
  * @returns True if a duplicate footnote exists, false otherwise
  */
 export function checkIfDuplicateFootNoteExists(content: string): boolean {
-  const footnoteDefRegex = /\[\^(\d+)\^\]: ⚠ \d+% possible duplicate - [^\n]+(\n|$)/g;
+  const footnoteDefRegex = /\[\^dedup-(\d+)\^\]: ⚠ \d+% possible duplicate - [^\n]+(\n|$)/g;
   const footnotes = content.match(footnoteDefRegex);
   return !!footnotes;
 }
