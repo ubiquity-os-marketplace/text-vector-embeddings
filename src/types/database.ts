@@ -455,7 +455,7 @@ export type Database = {
     };
     Functions: {
       find_similar_comments: {
-        Args: { query_embedding: string; threshold: number; top_k: number };
+        Args: { query_embedding: string; threshold: number; top_k: number; query_model?: string };
         Returns: {
           comment_id: string;
           similarity: number;
@@ -467,6 +467,7 @@ export type Database = {
           query_embedding: string;
           threshold: number;
           top_k: number;
+          query_model?: string;
         };
         Returns: {
           comment_id: string;
@@ -479,6 +480,7 @@ export type Database = {
           query_embedding: string;
           threshold: number;
           top_k: number;
+          query_model?: string;
         };
         Returns: {
           issue_id: string;
@@ -491,6 +493,7 @@ export type Database = {
           query_embedding: string;
           threshold: number;
           top_k: number;
+          query_model?: string;
         };
         Returns: {
           issue_id: string;
@@ -503,6 +506,7 @@ export type Database = {
           query_embedding: string;
           threshold: number;
           top_k: number;
+          query_model?: string;
         };
         Returns: {
           issue_id: string;

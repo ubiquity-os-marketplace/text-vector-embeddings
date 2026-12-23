@@ -37,7 +37,7 @@ export function createMockAdapters(context: Context) {
           }
           const cleanedMarkdown = commentData.markdown ? stripHtmlComments(commentData.markdown).trim() : "";
           const embeddingSource = commentData.isPrivate ? "" : cleanedMarkdown;
-          const embedding = await context.adapters.voyage.embedding.createEmbedding(embeddingSource);
+          const embedding = await context.adapters.embedding.createEmbedding(embeddingSource);
           commentMap.set(commentData.id, {
             id: commentData.id,
             author_id: commentData.author_id,
@@ -53,7 +53,7 @@ export function createMockAdapters(context: Context) {
           }
           const cleanedMarkdown = commentData.markdown ? stripHtmlComments(commentData.markdown).trim() : "";
           const embeddingSource = commentData.isPrivate ? "" : cleanedMarkdown;
-          const embedding = await context.adapters.voyage.embedding.createEmbedding(embeddingSource);
+          const embedding = await context.adapters.embedding.createEmbedding(embeddingSource);
           commentMap.set(commentData.id, {
             id: commentData.id,
             author_id: commentData.author_id,
@@ -128,16 +128,14 @@ export function createMockAdapters(context: Context) {
         return Array.from(commentMap.values()).filter((comment) => comment.issue_id === issueId);
       }),
     },
-    voyage: {
-      embedding: {
-        createEmbedding: jest.fn(async (text: string) => {
-          if (text && text.length > 0) {
-            return new Array(3072).fill(1);
-          }
-          return new Array(3072).fill(0);
-        }),
-      } as unknown as number[],
-    },
+    embedding: {
+      createEmbedding: jest.fn(async (text: string) => {
+        if (text && text.length > 0) {
+          return new Array(3072).fill(1);
+        }
+        return new Array(3072).fill(0);
+      }),
+    } as unknown as Context["adapters"]["embedding"],
     issueStore: {
       addIssue: jest.fn(async (url: string) => {
         trackedIssues.add(url);

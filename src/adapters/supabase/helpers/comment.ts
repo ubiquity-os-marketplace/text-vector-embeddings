@@ -78,7 +78,7 @@ export class Comment extends SuperSupabase {
     //Create the embedding for this comment
     let embedding: number[] | null = null;
     if (!shouldDeferEmbedding && embeddingSource && !isPrivate) {
-      embedding = await this.context.adapters.voyage.embedding.createEmbedding(embeddingSource);
+      embedding = await this.context.adapters.embedding.createEmbedding(embeddingSource);
     }
     let finalMarkdown = shouldSkipEmbedding ? null : commentData.markdown;
     let finalPayload = commentData.payload;
@@ -95,6 +95,7 @@ export class Comment extends SuperSupabase {
         markdown: finalMarkdown,
         author_id: commentData.author_id,
         embedding: serializeEmbeddingForDatabase(embedding),
+        ...this.embeddingMetadata(embedding),
         payload: finalPayload,
       },
     ]);
@@ -120,7 +121,7 @@ export class Comment extends SuperSupabase {
     //Create the embedding for this comment
     let embedding: number[] | null = null;
     if (!shouldDeferEmbedding && embeddingSource && !isPrivate) {
-      embedding = Array.from(await this.context.adapters.voyage.embedding.createEmbedding(embeddingSource));
+      embedding = Array.from(await this.context.adapters.embedding.createEmbedding(embeddingSource));
     }
     let finalMarkdown = shouldSkipEmbedding ? null : commentData.markdown;
     let finalPayload = commentData.payload;
@@ -141,6 +142,7 @@ export class Comment extends SuperSupabase {
           parent_id: commentData.issue_id,
           markdown: finalMarkdown,
           embedding: serializeEmbeddingForDatabase(embedding),
+          ...this.embeddingMetadata(embedding),
           payload: finalPayload,
           modified_at: new Date(),
         })
@@ -224,12 +226,13 @@ export class Comment extends SuperSupabase {
         });
         return null;
       }
-      const embedding = await this.context.adapters.voyage.embedding.createEmbedding(embeddingSource);
+      const embedding = await this.context.adapters.embedding.createEmbedding(embeddingSource);
       const { data, error } = await this.supabase.rpc("find_similar_comments_annotate", {
         query_embedding: embedding,
         current_id: currentId,
         threshold,
         top_k: 5,
+        query_model: this.context.adapters.embedding.model.id,
       });
       if (error) {
         this.context.logger.error("Unable to find similar comments", {

@@ -2,6 +2,10 @@ DATABASE_URL=""
 SUPABASE_URL=""
 SUPABASE_KEY=""
 VOYAGEAI_API_KEY=""
+# Required when EMBEDDING_MODEL is a Nomic model:
+# NOMIC_API_KEY=""
+# Embedding model id, defaults to voyage-4-large:
+# EMBEDDING_MODEL="voyage-4-large"
 EMBEDDINGS_QUEUE_ENABLED="true"
 EMBEDDINGS_QUEUE_BATCH_SIZE="50"
 EMBEDDINGS_QUEUE_DELAY_MS="1000"

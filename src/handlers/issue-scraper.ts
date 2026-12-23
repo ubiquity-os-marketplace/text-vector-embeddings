@@ -2,7 +2,8 @@ import { createClient } from "@supabase/supabase-js";
 import { customOctokit as Octokit } from "@ubiquity-os/plugin-sdk/octokit";
 import "dotenv/config";
 import { VoyageAIClient } from "voyageai";
-import { Embedding as VoyageEmbedding } from "../adapters/voyage/helpers/embedding";
+import { Embedding } from "../adapters/embedding/embedding";
+import { resolveEmbeddingModel } from "../adapters/embedding/models";
 import { Context } from "../types/context";
 import { serializeEmbeddingForDatabase } from "../utils/database-embedding";
 import { cleanMarkdown, isTooShort, MIN_ISSUE_MARKDOWN_LENGTH } from "../utils/embedding-content";
@@ -184,8 +185,9 @@ export async function issueScraper(username: string, token?: string): Promise<st
     const shouldSkipEmbeddings = parseBoolean(process.env.ISSUE_SCRAPER_SKIP_EMBEDDINGS);
 
     const required = ["SUPABASE_URL", "SUPABASE_KEY"];
+    const configuredModel = resolveEmbeddingModel(process.env.EMBEDDING_MODEL);
     if (!shouldSkipEmbeddings) {
-      required.push("VOYAGEAI_API_KEY");
+      required.push(configuredModel.provider === "nomic" ? "NOMIC_API_KEY" : "VOYAGEAI_API_KEY");
     }
     const missing = required.filter((key) => !process.env[key]);
     if (missing.length > 0) {
@@ -194,6 +196,7 @@ export async function issueScraper(username: string, token?: string): Promise<st
 
     const context = {
       adapters: {},
+      env: process.env,
       logger: {
         info: (message: string, data: Record<string, unknown>) => console.log("INFO:", message + ":", data),
         error: (message: string, data: Record<string, unknown>) => console.error("ERROR:", message + ":", data),
@@ -212,7 +215,7 @@ export async function issueScraper(username: string, token?: string): Promise<st
 
     const supabase = createClient(supabaseUrl, supabaseKey);
     const voyageClient = new VoyageAIClient({ apiKey: voyageApiKey ?? "" });
-    const voyageEmbedding = shouldSkipEmbeddings ? null : new VoyageEmbedding(voyageClient, context);
+    const embeddingAdapter = shouldSkipEmbeddings ? null : new Embedding(voyageClient, context);
 
     const issues = await fetchUserIssues(context.octokit, username, limit);
     const processedIssues: Array<{ issue: IssueMetadata; error?: string }> = [];
@@ -251,7 +254,7 @@ export async function issueScraper(username: string, token?: string): Promise<st
         const cleanedMarkdown = cleanMarkdown(markdown);
         const isShortIssue = isTooShort(cleanedMarkdown, MIN_ISSUE_MARKDOWN_LENGTH);
         const embedding =
-          shouldSkipEmbeddings || !voyageEmbedding || !cleanedMarkdown || isShortIssue ? null : await voyageEmbedding.createEmbedding(cleanedMarkdown);
+          shouldSkipEmbeddings || !embeddingAdapter || !cleanedMarkdown || isShortIssue ? null : await embeddingAdapter.createEmbedding(cleanedMarkdown);
         const storedMarkdown = isShortIssue ? null : markdown;
 
         const payload = {
@@ -285,6 +288,7 @@ export async function issueScraper(username: string, token?: string): Promise<st
           parent_id: null,
           markdown: storedMarkdown,
           embedding: serializeEmbeddingForDatabase(embedding ?? null),
+          ...(embedding && embeddingAdapter ? embeddingAdapter.modelMetadata : { embedding_model: null, embedding_dim: null }),
           author_id: metadata.authorId,
           modified_at: metadata.updatedAt,
           payload: payload,

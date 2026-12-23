@@ -9,8 +9,7 @@ import { LlmAdapter } from "../adapters/llm";
 import { Comment } from "../adapters/supabase/helpers/comment";
 import { Issue } from "../adapters/supabase/helpers/issues";
 import { SuperSupabase } from "../adapters/supabase/helpers/supabase";
-import { Embedding as VoyageEmbedding } from "../adapters/voyage/helpers/embedding";
-import { SuperVoyage } from "../adapters/voyage/helpers/voyage";
+import { Embedding } from "../adapters/embedding/embedding";
 import { issueDedupe } from "../handlers/issue-deduplication";
 import { issueMatchingWithComment } from "../handlers/issue-matching";
 import { updateIssue } from "../handlers/update-issue";
@@ -111,10 +110,7 @@ export function createReprocessAdapters(context: Context, clients: ReprocessClie
       issue: new Issue(clients.supabase, context),
       super: new SuperSupabase(clients.supabase, context),
     },
-    voyage: {
-      embedding: new VoyageEmbedding(clients.voyage, context),
-      super: new SuperVoyage(clients.voyage, context),
-    },
+    embedding: new Embedding(clients.voyage, context),
     issueStore,
     llm: new LlmAdapter(context),
     close: async () => {},

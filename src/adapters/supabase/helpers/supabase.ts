@@ -11,6 +11,18 @@ export class SuperSupabase {
     this.context = context;
   }
 
+  /**
+   * Model metadata stored next to an embedding. Vectors from different models
+   * cannot be compared, so every row records which space it belongs to.
+   */
+  protected embeddingMetadata(embedding: number[] | null): { embedding_model: string | null; embedding_dim: number | null } {
+    if (!embedding) {
+      return { embedding_model: null, embedding_dim: null };
+    }
+    const model = this.context.adapters.embedding.model;
+    return { embedding_model: model.id, embedding_dim: model.dimensions };
+  }
+
   async checkConnection(): Promise<boolean> {
     const { error } = await this.supabase.from("documents").select("*").limit(1);
     // If there's no error, the connection is working

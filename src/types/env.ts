@@ -12,6 +12,8 @@ export const envSchema = T.Object({
   SUPABASE_URL: T.String(),
   SUPABASE_KEY: T.String(),
   VOYAGEAI_API_KEY: T.String(),
+  NOMIC_API_KEY: T.Optional(T.String({ description: "Required when EMBEDDING_MODEL is a Nomic model." })),
+  EMBEDDING_MODEL: T.Optional(T.String({ description: "Embedding model id, defaults to voyage-4-large." })),
   LOG_LEVEL: T.Optional(T.String()),
   KERNEL_PUBLIC_KEY: T.Optional(T.String()),
   APP_ID: T.Optional(T.String()),

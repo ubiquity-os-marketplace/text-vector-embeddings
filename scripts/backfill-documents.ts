@@ -2,7 +2,7 @@ import { createClient } from "@supabase/supabase-js";
 import { customOctokit as Octokit } from "@ubiquity-os/plugin-sdk/octokit";
 import "dotenv/config";
 import { VoyageAIClient } from "voyageai";
-import { Embedding as VoyageEmbedding } from "../src/adapters/voyage/helpers/embedding";
+import { Embedding } from "../src/adapters/embedding/embedding";
 import { buildPullRequestMarkdown } from "../src/handlers/pull-request-review-utils";
 import { Database } from "../src/types/database";
 import type { Context } from "../src/types/index";
@@ -491,9 +491,9 @@ async function processIssues(params: {
   repoInfo: RepoInfo;
   existing: Map<string, ExistingDoc>;
   options: CliOptions;
-  voyageEmbedding: VoyageEmbedding | null;
+  embeddingAdapter: Embedding | null;
 }): Promise<{ inserted: number; updated: number; skipped: number }> {
-  const { octokit, supabase, repoInfo, existing, options, voyageEmbedding } = params;
+  const { octokit, supabase, repoInfo, existing, options, embeddingAdapter } = params;
   let cursor: string | null = null;
   let inserted = 0;
   let updated = 0;
@@ -530,8 +530,8 @@ async function processIssues(params: {
       const storedMarkdown = !isShort ? rawMarkdown : null;
 
       let embedding: number[] | null = null;
-      if (options.withEmbeddings && voyageEmbedding && !isPrivate && isHuman && storedMarkdown) {
-        embedding = await voyageEmbedding.createEmbedding(cleaned);
+      if (options.withEmbeddings && embeddingAdapter && !isPrivate && isHuman && storedMarkdown) {
+        embedding = await embeddingAdapter.createEmbedding(cleaned);
       }
 
       const payload = isPrivate ? null : buildIssuePayload(node, repoPayload);
@@ -542,6 +542,7 @@ async function processIssues(params: {
         markdown: isPrivate ? null : storedMarkdown,
         // Store as JSON text to match existing ingestion behavior.
         embedding: embedding ? JSON.stringify(embedding) : null,
+        ...(embedding && embeddingAdapter ? embeddingAdapter.modelMetadata : { embedding_model: null, embedding_dim: null }),
         author_id: authorId,
         modified_at: node.updatedAt,
         payload,
@@ -559,6 +560,8 @@ async function processIssues(params: {
         };
         if (record.embedding) {
           updates.embedding = record.embedding;
+          updates.embedding_model = record.embedding_model;
+          updates.embedding_dim = record.embedding_dim;
         }
         await updateDocument(supabase, node.id, updates, options.dryRun);
         updated += 1;
@@ -578,9 +581,9 @@ async function processPullRequests(params: {
   repoInfo: RepoInfo;
   existing: Map<string, ExistingDoc>;
   options: CliOptions;
-  voyageEmbedding: VoyageEmbedding | null;
+  embeddingAdapter: Embedding | null;
 }): Promise<{ inserted: number; updated: number; skipped: number }> {
-  const { octokit, supabase, repoInfo, existing, options, voyageEmbedding } = params;
+  const { octokit, supabase, repoInfo, existing, options, embeddingAdapter } = params;
   let cursor: string | null = null;
   let inserted = 0;
   let updated = 0;
@@ -617,8 +620,8 @@ async function processPullRequests(params: {
       const storedMarkdown = !isShort ? rawMarkdown : null;
 
       let embedding: number[] | null = null;
-      if (options.withEmbeddings && voyageEmbedding && !isPrivate && isHuman && storedMarkdown) {
-        embedding = await voyageEmbedding.createEmbedding(cleaned);
+      if (options.withEmbeddings && embeddingAdapter && !isPrivate && isHuman && storedMarkdown) {
+        embedding = await embeddingAdapter.createEmbedding(cleaned);
       }
 
       const payload = isPrivate ? null : buildPullRequestPayload(node, repoPayload);
@@ -628,6 +631,7 @@ async function processPullRequests(params: {
         parent_id: null,
         markdown: isPrivate ? null : storedMarkdown,
         embedding: embedding ? JSON.stringify(embedding) : null,
+        ...(embedding && embeddingAdapter ? embeddingAdapter.modelMetadata : { embedding_model: null, embedding_dim: null }),
         author_id: authorId,
         modified_at: node.updatedAt,
         payload,
@@ -645,6 +649,8 @@ async function processPullRequests(params: {
         };
         if (record.embedding) {
           updates.embedding = record.embedding;
+          updates.embedding_model = record.embedding_model;
+          updates.embedding_dim = record.embedding_dim;
         }
         await updateDocument(supabase, node.id, updates, options.dryRun);
         updated += 1;
@@ -687,7 +693,7 @@ async function main() {
   const octokit = new Octokit({ auth: token });
   const supabase = createClient<Database>(supabaseUrl, supabaseKey);
   const context = { logger: console } as unknown as Context;
-  const voyageEmbedding = options.withEmbeddings ? new VoyageEmbedding(new VoyageAIClient({ apiKey: process.env.VOYAGEAI_API_KEY ?? "" }), context) : null;
+  const embeddingAdapter = options.withEmbeddings ? new Embedding(new VoyageAIClient({ apiKey: process.env.VOYAGEAI_API_KEY ?? "" }), context) : null;
 
   const repoSet = new Set<string>();
   for (const repo of options.repos) {
@@ -728,7 +734,7 @@ async function main() {
         repoInfo,
         existing: mergedExisting,
         options,
-        voyageEmbedding,
+        embeddingAdapter,
       });
       console.log(`Issues: inserted=${stats.inserted} updated=${stats.updated} skipped=${stats.skipped}`);
     }
@@ -740,7 +746,7 @@ async function main() {
         repoInfo,
         existing: mergedExisting,
         options,
-        voyageEmbedding,
+        embeddingAdapter,
       });
       console.log(`PRs: inserted=${stats.inserted} updated=${stats.updated} skipped=${stats.skipped}`);
     }

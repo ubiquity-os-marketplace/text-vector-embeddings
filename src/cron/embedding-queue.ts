@@ -1,6 +1,6 @@
 import { SupabaseClient } from "@supabase/supabase-js";
 import { VoyageAIClient } from "voyageai";
-import { Embedding as VoyageEmbedding } from "../adapters/voyage/helpers/embedding";
+import { Embedding } from "../adapters/embedding/embedding";
 import { DocumentType } from "../types/document";
 import { Context } from "../types/context";
 import { Database } from "../types/database";
@@ -140,7 +140,7 @@ function getAuthorType(payload: unknown, docType: DocumentType): string | null {
 }
 
 async function createEmbeddingsWithRetry(
-  embedder: VoyageEmbedding,
+  embedder: Embedding,
   texts: string[],
   maxRetries: number,
   delayMs: number,
@@ -223,7 +223,7 @@ async function processPendingRows(params: {
   docTypes: DocumentType[];
   label: QueueLabel;
   supabase: SupabaseClient<Database>;
-  embedder: VoyageEmbedding;
+  embedder: Embedding;
   settings: ReturnType<typeof getEmbeddingQueueSettings>;
   logger: QueueLogger;
 }): Promise<{ processed: number; stoppedEarly: boolean; processedByType: Record<DocumentType, number> }> {
@@ -313,7 +313,11 @@ async function processPendingRows(params: {
       }
       const { error: updateError } = await supabase
         .from("documents")
-        .update({ embedding: serializeEmbeddingForDatabase(update.embedding), modified_at: new Date().toISOString() })
+        .update({
+          embedding: serializeEmbeddingForDatabase(update.embedding),
+          ...embedder.modelMetadata,
+          modified_at: new Date().toISOString(),
+        })
         .eq("id", update.row.id);
 
       if (updateError) {
@@ -346,7 +350,7 @@ export async function processPendingEmbeddings(params: { env: Env; clients: Queu
     return { issuesProcessed: 0, commentsProcessed: 0, stoppedEarly: false };
   }
 
-  const embedder = new VoyageEmbedding(clients.voyage, { logger } as unknown as Context);
+  const embedder = new Embedding(clients.voyage, { logger, env } as unknown as Context);
 
   const combinedResult = await processPendingRows({
     docTypes: ["issue", "pull_request", "issue_comment", "review_comment", "pull_request_review"],

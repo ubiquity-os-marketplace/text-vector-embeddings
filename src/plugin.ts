@@ -48,7 +48,7 @@ export async function runPlugin(context: Context) {
   const { logger, eventName } = context;
 
   try {
-    if (!context.adapters?.supabase && !context.adapters?.voyage) {
+    if (!context.adapters?.supabase && !context.adapters?.embedding) {
       context.adapters = await initAdapters(context);
     }
 
