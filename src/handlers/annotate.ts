@@ -116,6 +116,14 @@ export async function commentChecker(context: Context<"issue_comment.created">, 
   } else {
     context.logger.info("No similar comments found for comment", { commentBody });
   }
+  if (processedIssues.length === 0 && processedComments.length === 0) {
+    await context.octokit.rest.issues.createComment({
+      owner: payload.repository.owner.login,
+      repo: payload.repository.name,
+      issue_number: payload.issue.number,
+      body: "The annotate command ran successfully but found no similar issues or comments.",
+    });
+  }
   await handleSimilarIssuesAndComments(context, payload, commentBody, comment.id, processedIssues, processedComments);
 }
 
