@@ -277,7 +277,7 @@ async function processSimilarComments(
  * @returns True if a annotate footnote exists, false otherwise
  */
 export function checkIfAnnotateFootNoteExists(content: string): boolean {
-  const footnoteDefRegex = /\[\^dedup-(\d+)\^\]: \d+% similar to (issue|comment): [^\n]+(\n|$)/g;
+  const footnoteDefRegex = /\[\^(?:dedup-)?(\d+)\^\]: \d+% similar to (issue|comment): [^\n]+(\n|$)/g;
   const footnotes = content.match(footnoteDefRegex);
   return !!footnotes;
 }
@@ -289,13 +289,15 @@ export function checkIfAnnotateFootNoteExists(content: string): boolean {
  * @returns The content without footnotes
  */
 export function removeAnnotateFootnotes(content: string): string {
-  const footnoteDefRegex = /\[\^dedup-(\d+)\^\]: \d+% similar to (issue|comment): [^\n]+(\n|$)/g;
+  const footnoteDefRegex = /\[\^(?:dedup-)?(\d+)\^\]: \d+% similar to (issue|comment): [^\n]+(\n|$)/g;
   const footnotes = content.match(footnoteDefRegex);
   let contentWithoutFootnotes = content.replace(footnoteDefRegex, "");
   if (footnotes) {
     footnotes.forEach((footnote) => {
-      const footnoteNumber = footnote.match(/\d+/)?.[0];
-      contentWithoutFootnotes = contentWithoutFootnotes.replace(new RegExp(`\\[\\^${footnoteNumber}\\^\\]`, "g"), "");
+      const footnoteNumber = footnote.match(/(?:dedup-)?(\d+)/)?.[1] ?? footnote.match(/\d+/)?.[0];
+      // Remove both old-format [^N^] and new-format [^dedup-N^] references
+      contentWithoutFootnotes = contentWithoutFootnotes.replace(new RegExp(`\\[\\^dedup-${footnoteNumber}\\^\\]`, "g"), "");
+      contentWithoutFootnotes = contentWithoutFootnotes.replace(new RegExp(`\\[\\^0*${footnoteNumber}\\^\\]`, "g"), "");
     });
   }
   return contentWithoutFootnotes;
