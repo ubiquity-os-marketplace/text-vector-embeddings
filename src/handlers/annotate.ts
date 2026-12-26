@@ -23,12 +23,87 @@ interface CommentGraphqlResponse {
   mostSimilarSentence: { sentence: string; similarity: number; index: number };
 }
 
-export async function annotate(context: Context<"issue_comment.created">, commentId: string | null, scope: string) {
+export interface AnnotateCommentReference {
+  id: string;
+  owner?: string;
+  repo?: string;
+}
+
+export interface CommentTargetRepository {
+  owner: {
+    login: string;
+  };
+  name: string;
+}
+
+function isGitHubNotFoundError(error: unknown): boolean {
+  if (typeof error === "object" && error !== null) {
+    if ("status" in error && (error as { status?: number }).status === 404) {
+      return true;
+    }
+    if ("message" in error && /\bNot Found\b/i.test(String((error as { message?: unknown }).message))) {
+      return true;
+    }
+  }
+  return error instanceof Error && /\bNot Found\b/i.test(error.message);
+}
+
+function getOrganizationPermissionError(owner: string, repo: string, currentOwner: string) {
+  return (
+    `Cannot annotate a comment outside the current organization. ` +
+    `${owner}/${repo} is outside ${currentOwner} and the GitHub App installation does not have permission to read or update it. ` +
+    `This comment is outside of the current organization and does not have permissions to annotate it.`
+  );
+}
+
+function validateCommentReferenceScope(
+  context: Context<"issue_comment.created">,
+  commentReference: AnnotateCommentReference,
+  scope: string
+): CommentTargetRepository {
+  const { logger, payload } = context;
+  const repository = payload.repository;
+  const currentOwner = repository.owner.login;
+  const currentRepo = repository.name;
+
+  if (!commentReference.owner || !commentReference.repo) {
+    return {
+      owner: { login: commentReference.owner ?? currentOwner },
+      name: commentReference.repo ?? currentRepo,
+    };
+  }
+
+  const isOwnerMatch = commentReference.owner.toLowerCase() === currentOwner.toLowerCase();
+  const isRepoMatch = commentReference.repo.toLowerCase() === currentRepo.toLowerCase();
+
+  if (!isOwnerMatch) {
+    throw logger.error(getOrganizationPermissionError(commentReference.owner, commentReference.repo, currentOwner), {
+      commentId: commentReference.id,
+      owner: commentReference.owner,
+      repo: commentReference.repo,
+    });
+  }
+
+  if (scope === "repo" && !isRepoMatch) {
+    throw logger.error(
+      `Cannot annotate a comment outside the current repository. ${commentReference.owner}/${commentReference.repo} is outside ${currentOwner}/${currentRepo}.`,
+      { commentId: commentReference.id, owner: commentReference.owner, repo: commentReference.repo }
+    );
+  }
+
+  return {
+    owner: { login: commentReference.owner },
+    name: commentReference.repo,
+  };
+}
+
+export async function annotate(context: Context<"issue_comment.created">, commentId: string | AnnotateCommentReference | null, scope: string) {
   const { logger, octokit, payload } = context;
 
   const repository = payload.repository;
+  const commentReference: AnnotateCommentReference | null = typeof commentId === "string" ? { id: commentId } : commentId;
 
-  if (!commentId) {
+  if (!commentReference) {
     const response = await octokit.rest.issues.listComments({
       owner: repository.owner.login,
       repo: repository.name,
@@ -43,12 +118,28 @@ export async function annotate(context: Context<"issue_comment.created">, commen
       logger.error("No comments before the annotate command");
     }
   } else {
-    const { data } = await octokit.rest.issues.getComment({
-      owner: repository.owner.login,
-      repo: repository.name,
-      comment_id: parseInt(commentId, 10),
-    });
-    await commentChecker(context, data, scope);
+    const targetRepository = validateCommentReferenceScope(context, commentReference, scope);
+    try {
+      const { data } = await octokit.rest.issues.getComment({
+        owner: targetRepository.owner.login,
+        repo: targetRepository.name,
+        comment_id: parseInt(commentReference.id, 10),
+      });
+      await commentChecker(context, data, scope, targetRepository);
+    } catch (error) {
+      if (isGitHubNotFoundError(error)) {
+        throw logger.error(
+          `Unable to fetch issue comment ${commentReference.id} from ${targetRepository.owner.login}/${targetRepository.name}. ` +
+            `This comment is outside of the current organization and does not have permissions to annotate it.`,
+          {
+            commentId: commentReference.id,
+            owner: targetRepository.owner.login,
+            repo: targetRepository.name,
+          }
+        );
+      }
+      throw error;
+    }
   }
 }
 
@@ -59,7 +150,12 @@ export async function annotate(context: Context<"issue_comment.created">, commen
  * @param comment The comment object
  * @param scope The scope of the annotation
  **/
-export async function commentChecker(context: Context<"issue_comment.created">, comment: Comment, scope: string) {
+export async function commentChecker(
+  context: Context<"issue_comment.created">,
+  comment: Comment,
+  scope: string,
+  targetRepository: CommentTargetRepository = context.payload.repository
+) {
   const {
     logger,
     adapters: { supabase },
@@ -116,7 +212,7 @@ export async function commentChecker(context: Context<"issue_comment.created">, 
   } else {
     context.logger.info("No similar comments found for comment", { commentBody });
   }
-  await handleSimilarIssuesAndComments(context, payload, commentBody, comment.id, processedIssues, processedComments);
+  await handleSimilarIssuesAndComments(context, payload, commentBody, comment.id, processedIssues, processedComments, targetRepository);
 }
 
 function filterByScope(scope: string, repoOrg: string, similarIssueRepoOrg: string, repoName: string, similarIssueRepoName: string): boolean {
@@ -138,7 +234,8 @@ async function handleSimilarIssuesAndComments(
   commentBody: string,
   commentId: number,
   issueList: IssueGraphqlResponse[],
-  commentList: CommentGraphqlResponse[]
+  commentList: CommentGraphqlResponse[],
+  targetRepository: CommentTargetRepository = payload.repository
 ) {
   if (!issueList.length && !commentList.length) {
     return;
@@ -218,12 +315,27 @@ async function handleSimilarIssuesAndComments(
     updatedBody += "\n\n" + footnotes.join("");
   }
   // Update the comment with the modified body
-  await context.octokit.rest.issues.updateComment({
-    owner: payload.repository.owner.login,
-    repo: payload.repository.name,
-    comment_id: commentId,
-    body: updatedBody,
-  });
+  try {
+    await context.octokit.rest.issues.updateComment({
+      owner: targetRepository.owner.login,
+      repo: targetRepository.name,
+      comment_id: commentId,
+      body: updatedBody,
+    });
+  } catch (error) {
+    if (isGitHubNotFoundError(error)) {
+      throw context.logger.error(
+        `Unable to update issue comment ${commentId} in ${targetRepository.owner.login}/${targetRepository.name}. ` +
+          `This comment is outside of the current organization and does not have permissions to annotate it.`,
+        {
+          commentId,
+          owner: targetRepository.owner.login,
+          repo: targetRepository.name,
+        }
+      );
+    }
+    throw error;
+  }
 }
 
 // Process similar comments and return the list of similar comments with their similarity scores
